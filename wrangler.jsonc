@@ -1,0 +1,11 @@
+{
+  // Cloudflare Worker serving the built Vite app as static assets.
+  // The name must match the Worker created in the Cloudflare dashboard.
+  "name": "knowledgecheck",
+  "compatibility_date": "2026-07-08",
+  "assets": {
+    "directory": "./dist",
+    // Serve index.html for unknown routes so React Router paths work
+    "not_found_handling": "single-page-application"
+  }
+}
