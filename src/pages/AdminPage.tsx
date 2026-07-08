@@ -1,0 +1,460 @@
+import { useEffect, useState } from 'react'
+import ConfirmDialog from '../components/ConfirmDialog'
+import {
+  addQuestion,
+  deleteQuestion,
+  fetchQuestions,
+  fetchSubmissions,
+  getSettings,
+  getSubmission,
+  isAdminSignedIn,
+  resetExamState,
+  saveSettings,
+  signIn,
+  signOut,
+} from '../lib/api'
+import type { Question, StoredSubmission } from '../types'
+
+export default function AdminPage() {
+  const [signedIn, setSignedIn] = useState(isAdminSignedIn())
+
+  return signedIn ? (
+    <QuestionManager
+      onSignOut={() => {
+        signOut()
+        setSignedIn(false)
+      }}
+    />
+  ) : (
+    <LoginForm onSignedIn={() => setSignedIn(true)} />
+  )
+}
+
+function LoginForm({ onSignedIn }: { onSignedIn: () => void }) {
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setLoading(true)
+    setError(null)
+    try {
+      await signIn(email, password)
+      onSignedIn()
+    } catch (err) {
+      setError((err as Error).message)
+      setLoading(false)
+    }
+  }
+
+  return (
+    <div className="page page-center">
+      <section className="hero">
+        <p className="eyebrow">Restricted area</p>
+        <h1>
+          Admin <span className="text-gradient">console</span>
+        </h1>
+        <p className="subtitle">Local mode — any email and password will sign you in.</p>
+      </section>
+
+      <form onSubmit={handleLogin} className="card form login-card">
+        <label className="field">
+          <span className="field-label">Email</span>
+          <input
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="admin@example.com"
+            required
+          />
+        </label>
+        <label className="field">
+          <span className="field-label">Password</span>
+          <input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="••••••••"
+            required
+          />
+        </label>
+        {error && <p className="error">{error}</p>}
+        <button type="submit" className="btn btn-primary" disabled={loading}>
+          {loading ? 'Signing in…' : 'Sign in'}
+        </button>
+      </form>
+    </div>
+  )
+}
+
+function ExamSettingsCard() {
+  const [duration, setDuration] = useState(getSettings().durationMinutes)
+  const [message, setMessage] = useState<string | null>(null)
+  const [confirmingReset, setConfirmingReset] = useState(false)
+  const submission = getSubmission()
+
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault()
+    const minutes = Math.max(1, Math.min(600, Math.round(duration)))
+    saveSettings({ durationMinutes: minutes })
+    setDuration(minutes)
+    setMessage(`Saved — exam duration is now ${minutes} minutes.`)
+  }
+
+  const handleReset = () => {
+    resetExamState()
+    setConfirmingReset(false)
+    setMessage('Exam attempt cleared — the exam can be taken again on this device.')
+  }
+
+  return (
+    <form onSubmit={handleSave} className="card form">
+      <h2 className="card-title">Exam settings</h2>
+      <div className="settings-row">
+        <label className="field">
+          <span className="field-label">Duration (minutes)</span>
+          <input
+            type="number"
+            min={1}
+            max={600}
+            value={duration}
+            onChange={(e) => setDuration(Number(e.target.value))}
+            required
+          />
+        </label>
+        <button type="submit" className="btn btn-ghost">
+          Save
+        </button>
+        <button type="button" className="btn btn-danger" onClick={() => setConfirmingReset(true)}>
+          Reset exam attempt
+        </button>
+      </div>
+      <p className="hint">
+        Students get one attempt; the timer auto-submits when it runs out.{' '}
+        {submission
+          ? `Current state: submitted by ${submission.studentName} (${submission.score}/${submission.total}).`
+          : 'Current state: no submission yet.'}
+      </p>
+      {message && <p className="success">{message}</p>}
+
+      <ConfirmDialog
+        open={confirmingReset}
+        title="Reset exam attempt?"
+        message={
+          submission ? (
+            <p>
+              This clears the submission by <strong>{submission.studentName}</strong> (
+              {submission.score}/{submission.total}) and unlocks the exam for a new attempt. This
+              cannot be undone.
+            </p>
+          ) : (
+            <p>This clears any in-progress attempt and unlocks the exam. This cannot be undone.</p>
+          )
+        }
+        confirmLabel="Reset"
+        onConfirm={handleReset}
+        onCancel={() => setConfirmingReset(false)}
+      />
+    </form>
+  )
+}
+
+const EMPTY_OPTIONS = ['', '', '', '']
+
+function QuestionManager({ onSignOut }: { onSignOut: () => void }) {
+  const [questions, setQuestions] = useState<Question[]>([])
+  const [section, setSection] = useState('Mathematics')
+  const [questionText, setQuestionText] = useState('')
+  const [options, setOptions] = useState<string[]>(EMPTY_OPTIONS)
+  const [correctIndex, setCorrectIndex] = useState(0)
+  const [error, setError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [pendingDelete, setPendingDelete] = useState<Question | null>(null)
+  const [tab, setTab] = useState<'questions' | 'submissions'>('questions')
+
+  const loadQuestions = () => {
+    fetchQuestions()
+      .then(setQuestions)
+      .catch((e: Error) => setError(e.message))
+  }
+
+  useEffect(loadQuestions, [])
+
+  const sectionNames = [
+    ...new Set(['Mathematics', 'Science', 'Social', ...questions.map((q) => q.section)]),
+  ]
+  const sectionsInUse = [...new Set(questions.map((q) => q.section))]
+
+  const handleAdd = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!section.trim()) {
+      setError('Please choose a section for the question.')
+      return
+    }
+    const trimmedOptions = options.map((o) => o.trim()).filter(Boolean)
+    if (trimmedOptions.length < 2) {
+      setError('Provide at least two options.')
+      return
+    }
+    if (correctIndex >= trimmedOptions.length || !options[correctIndex].trim()) {
+      setError('The correct answer must be one of the filled-in options.')
+      return
+    }
+    setSaving(true)
+    setError(null)
+
+    try {
+      // Recompute the correct index against the trimmed list (empty options removed)
+      const correctText = options[correctIndex].trim()
+      await addQuestion(
+        section.trim(),
+        questionText.trim(),
+        trimmedOptions,
+        trimmedOptions.indexOf(correctText),
+      )
+      setQuestionText('')
+      setOptions(EMPTY_OPTIONS)
+      setCorrectIndex(0)
+      loadQuestions()
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleDelete = async () => {
+    if (!pendingDelete) return
+    try {
+      await deleteQuestion(pendingDelete.id)
+      loadQuestions()
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setPendingDelete(null)
+    }
+  }
+
+  return (
+    <div className="page">
+      <div className="page-header">
+        <section className="hero hero-left">
+          <p className="eyebrow">Admin console</p>
+          <h1>
+            Manage your <span className="text-gradient">exam</span>
+          </h1>
+        </section>
+        <button className="btn btn-ghost" onClick={onSignOut}>
+          Sign out
+        </button>
+      </div>
+
+      <div className="tabs" role="tablist">
+        <button
+          role="tab"
+          aria-selected={tab === 'questions'}
+          className={`tab${tab === 'questions' ? ' active' : ''}`}
+          onClick={() => setTab('questions')}
+        >
+          Questions
+        </button>
+        <button
+          role="tab"
+          aria-selected={tab === 'submissions'}
+          className={`tab${tab === 'submissions' ? ' active' : ''}`}
+          onClick={() => setTab('submissions')}
+        >
+          Submissions
+        </button>
+      </div>
+
+      {tab === 'submissions' && <SubmissionsTab />}
+
+      {tab === 'questions' && (
+        <>
+      <ExamSettingsCard />
+
+      <form onSubmit={handleAdd} className="card form">
+        <h2 className="card-title">New question</h2>
+        <label className="field">
+          <span className="field-label">Section</span>
+          <input
+            type="text"
+            list="section-options"
+            value={section}
+            onChange={(e) => setSection(e.target.value)}
+            placeholder="e.g. Mathematics — pick one or type a new section"
+            required
+          />
+          <datalist id="section-options">
+            {sectionNames.map((name) => (
+              <option key={name} value={name} />
+            ))}
+          </datalist>
+        </label>
+        <label className="field">
+          <span className="field-label">Question</span>
+          <input
+            type="text"
+            value={questionText}
+            onChange={(e) => setQuestionText(e.target.value)}
+            placeholder="Type the question…"
+            required
+          />
+        </label>
+
+        <div className="option-grid">
+          {options.map((option, i) => (
+            <label key={i} className="field option-field" title="Select the radio to mark the correct answer">
+              <input
+                type="radio"
+                name="correct"
+                checked={correctIndex === i}
+                onChange={() => setCorrectIndex(i)}
+              />
+              <span className="option-indicator" aria-hidden="true" />
+              <input
+                type="text"
+                value={option}
+                placeholder={`Option ${String.fromCharCode(65 + i)}`}
+                onChange={(e) =>
+                  setOptions((prev) => prev.map((o, j) => (j === i ? e.target.value : o)))
+                }
+              />
+            </label>
+          ))}
+        </div>
+        <p className="hint">Tick the circle next to the correct answer.</p>
+
+        {error && <p className="error">{error}</p>}
+        <button type="submit" className="btn btn-primary" disabled={saving}>
+          {saving ? 'Saving…' : '+ Add Question'}
+        </button>
+      </form>
+
+      <h2 className="section-title">
+        Existing questions <span className="count-badge">{questions.length}</span>
+      </h2>
+      {sectionsInUse.map((sectionName) => {
+        const sectionQuestions = questions.filter((q) => q.section === sectionName)
+        return (
+          <div key={sectionName} className="question-section">
+            <h3 className="section-heading">
+              {sectionName} <span className="count-badge">{sectionQuestions.length}</span>
+            </h3>
+            <ul className="question-list">
+              {sectionQuestions.map((q, qIndex) => (
+                <li key={q.id} className="card">
+                  <div className="question-list-body">
+                    <span className="question-number">{String(qIndex + 1).padStart(2, '0')}</span>
+                    <div>
+                      <strong>{q.question}</strong>
+                      <ol className="answer-list">
+                        {q.options.map((o, i) => (
+                          <li key={i} className={i === q.correct_index ? 'correct' : ''}>
+                            {o}
+                            {i === q.correct_index && <span className="correct-badge">correct</span>}
+                          </li>
+                        ))}
+                      </ol>
+                    </div>
+                  </div>
+                  <button className="btn btn-danger" onClick={() => setPendingDelete(q)}>
+                    Delete
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )
+      })}
+
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title="Delete this question?"
+        message={
+          <p>
+            <strong>“{pendingDelete?.question}”</strong> will be permanently removed from the exam.
+            This cannot be undone.
+          </p>
+        }
+        confirmLabel="Delete"
+        onConfirm={handleDelete}
+        onCancel={() => setPendingDelete(null)}
+      />
+        </>
+      )}
+    </div>
+  )
+}
+
+function SubmissionsTab() {
+  const [submissions, setSubmissions] = useState<StoredSubmission[]>([])
+  const [loading, setLoading] = useState(true)
+
+  useEffect(() => {
+    fetchSubmissions()
+      .then(setSubmissions)
+      .finally(() => setLoading(false))
+  }, [])
+
+  if (loading) {
+    return (
+      <div className="status">
+        <span className="spinner" aria-hidden="true" />
+        Loading submissions…
+      </div>
+    )
+  }
+
+  if (submissions.length === 0) {
+    return <div className="card empty-state">No submissions yet — scores will appear here as students finish the exam.</div>
+  }
+
+  return (
+    <div className="card table-card">
+      <h2 className="card-title">
+        Submissions <span className="count-badge">{submissions.length}</span>
+      </h2>
+      <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Student ID</th>
+              <th>Student name</th>
+              <th>Marks</th>
+              <th>Submitted on</th>
+            </tr>
+          </thead>
+          <tbody>
+            {submissions.map((s) => {
+              const pct = s.total > 0 ? Math.round((s.score / s.total) * 100) : 0
+              return (
+                <tr key={s.id}>
+                  <td className="mono">{s.id}</td>
+                  <td>{s.studentName}</td>
+                  <td>
+                    <strong>
+                      {s.score} / {s.total}
+                    </strong>{' '}
+                    <span className={`pct-badge ${pct >= 60 ? 'pct-good' : pct >= 40 ? 'pct-mid' : 'pct-low'}`}>
+                      {pct}%
+                    </span>
+                  </td>
+                  <td className="muted">
+                    {new Date(s.submittedAt).toLocaleString(undefined, {
+                      dateStyle: 'medium',
+                      timeStyle: 'short',
+                    })}
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
