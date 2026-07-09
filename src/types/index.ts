@@ -32,6 +32,14 @@ export interface ExamAttempt {
   startedAt: number // epoch ms
 }
 
+/** A student's daily login record (admin view). */
+export interface ExamLogin {
+  id: string
+  studentId: string
+  studentName: string
+  loggedInAt: string
+}
+
 /** A finished exam. Its existence locks the question paper for the day. */
 export interface StoredSubmission extends SubmissionResult {
   id: string

@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import {
-  canTakeExamToday,
   fetchExamQuestions,
   getAttempt,
   getSettings,
   getTodaysSubmission,
+  loginStudent,
   loadDraftAnswers,
   saveDraftAnswers,
   startAttempt,
@@ -129,8 +129,15 @@ export default function ExamPage() {
     setStarting(true)
     setError(null)
     try {
-      if (!(await canTakeExamToday(id))) {
+      const status = await loginStudent(id, name)
+      if (status === 'already_submitted') {
         setError('This student ID has already taken the exam today. You can take it again tomorrow.')
+        return
+      }
+      if (status === 'already_logged_in') {
+        setError(
+          'This student ID is already logged in for today. If that was you and you lost your session, ask the admin to unblock your ID.',
+        )
         return
       }
       setAttempt(startAttempt(id, name))

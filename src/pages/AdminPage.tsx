@@ -4,10 +4,12 @@ import ConfirmDialog from '../components/ConfirmDialog'
 import {
   addAdmin,
   addQuestion,
+  deleteLogin,
   deleteQuestion,
   deleteSubmission,
   fetchQuestions,
   fetchSubmissions,
+  fetchTodayLogins,
   getSettings,
   getSubmission,
   resetExamState,
@@ -16,7 +18,7 @@ import {
   signOut,
 } from '../lib/api'
 import { supabase } from '../lib/supabase'
-import type { Question, StoredSubmission } from '../types'
+import type { ExamLogin, Question, StoredSubmission } from '../types'
 
 export default function AdminPage() {
   const [session, setSession] = useState<Session | null>(null)
@@ -505,13 +507,18 @@ function AdminsTab() {
 
 function SubmissionsTab() {
   const [submissions, setSubmissions] = useState<StoredSubmission[]>([])
+  const [logins, setLogins] = useState<ExamLogin[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [pendingDelete, setPendingDelete] = useState<StoredSubmission | null>(null)
+  const [pendingUnblock, setPendingUnblock] = useState<ExamLogin | null>(null)
 
   const load = () => {
-    fetchSubmissions()
-      .then(setSubmissions)
+    Promise.all([fetchSubmissions(), fetchTodayLogins()])
+      .then(([loadedSubmissions, loadedLogins]) => {
+        setSubmissions(loadedSubmissions)
+        setLogins(loadedLogins)
+      })
       .catch((e: Error) => setError(e.message))
       .finally(() => setLoading(false))
   }
@@ -530,6 +537,25 @@ function SubmissionsTab() {
     }
   }
 
+  const handleUnblock = async () => {
+    if (!pendingUnblock) return
+    try {
+      await deleteLogin(pendingUnblock.id)
+      load()
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setPendingUnblock(null)
+    }
+  }
+
+  const today = new Date().toDateString()
+  const submittedToday = new Set(
+    submissions
+      .filter((s) => new Date(s.submittedAt).toDateString() === today)
+      .map((s) => s.studentId),
+  )
+
   if (loading) {
     return (
       <div className="status">
@@ -539,11 +565,13 @@ function SubmissionsTab() {
     )
   }
 
-  if (submissions.length === 0) {
-    return <div className="card empty-state">No submissions yet — scores will appear here as students finish the exam.</div>
-  }
-
   return (
+    <>
+      {submissions.length === 0 ? (
+        <div className="card empty-state">
+          No submissions yet — scores will appear here as students finish the exam.
+        </div>
+      ) : (
     <div className="card table-card">
       <h2 className="card-title">
         Submissions <span className="count-badge">{submissions.length}</span>
@@ -593,6 +621,64 @@ function SubmissionsTab() {
         </table>
       </div>
 
+    </div>
+      )}
+
+      <div className="card table-card">
+        <h2 className="card-title">
+          Today's logins <span className="count-badge">{logins.length}</span>
+        </h2>
+        {logins.length === 0 ? (
+          <p className="hint">No students have logged in today.</p>
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Student ID</th>
+                  <th>Student name</th>
+                  <th>Logged in at</th>
+                  <th>Status</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {logins.map((login) => {
+                  const submitted = submittedToday.has(login.studentId)
+                  return (
+                    <tr key={login.id}>
+                      <td className="mono">{login.studentId}</td>
+                      <td>{login.studentName}</td>
+                      <td className="muted">
+                        {new Date(login.loggedInAt).toLocaleTimeString(undefined, {
+                          timeStyle: 'short',
+                        })}
+                      </td>
+                      <td>
+                        <span className={`pct-badge ${submitted ? 'pct-good' : 'pct-mid'}`}>
+                          {submitted ? 'Submitted' : 'Writing'}
+                        </span>
+                      </td>
+                      <td>
+                        {!submitted && (
+                          <button className="btn btn-danger" onClick={() => setPendingUnblock(login)}>
+                            Unblock
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <p className="hint">
+          A student ID can log in once per day. "Unblock" lets a student log in again — use it
+          when someone lost their session (closed browser, crashed device) before submitting.
+        </p>
+      </div>
+
       <ConfirmDialog
         open={pendingDelete !== null}
         title="Delete this submission?"
@@ -607,6 +693,20 @@ function SubmissionsTab() {
         onConfirm={handleDelete}
         onCancel={() => setPendingDelete(null)}
       />
-    </div>
+
+      <ConfirmDialog
+        open={pendingUnblock !== null}
+        title="Unblock this student?"
+        message={
+          <p>
+            <strong>{pendingUnblock?.studentName}</strong> ({pendingUnblock?.studentId}) will be
+            able to log in and take the exam again today.
+          </p>
+        }
+        confirmLabel="Unblock"
+        onConfirm={handleUnblock}
+        onCancel={() => setPendingUnblock(null)}
+      />
+    </>
   )
 }

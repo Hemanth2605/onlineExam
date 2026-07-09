@@ -9,6 +9,7 @@ import { createSignUpClient, supabase } from './supabase'
 import type {
   AnswerMap,
   ExamAttempt,
+  ExamLogin,
   ExamQuestion,
   ExamSettings,
   Question,
@@ -106,11 +107,22 @@ export async function fetchExamQuestions(): Promise<ExamQuestion[]> {
   return data ?? []
 }
 
-/** True if this student ID has not submitted yet today. */
-export async function canTakeExamToday(studentId: string): Promise<boolean> {
-  const { data, error } = await supabase.rpc('can_take_exam', { p_student_id: studentId })
-  if (error) throw new Error(`Could not verify the student ID: ${error.message}`)
-  return data === true
+export type LoginStatus = 'ok' | 'already_submitted' | 'already_logged_in'
+
+/**
+ * Registers the student for today's exam. The first login of the day saves
+ * the ID + name; a second same-day login with the same ID is rejected.
+ */
+export async function loginStudent(
+  studentId: string,
+  studentName: string,
+): Promise<LoginStatus> {
+  const { data, error } = await supabase.rpc('login_student', {
+    p_student_id: studentId,
+    p_student_name: studentName,
+  })
+  if (error) throw new Error(`Could not log in: ${error.message}`)
+  return data as LoginStatus
 }
 
 /** Grades on the server via the submit_exam RPC and locks this device. */
@@ -199,10 +211,42 @@ export async function fetchSubmissions(): Promise<StoredSubmission[]> {
   }))
 }
 
-/** Admin: deleting a submission unblocks that student for the day. */
+/** Admin: deletes a submission and its login record, unblocking the student. */
 export async function deleteSubmission(id: string): Promise<void> {
-  const { error } = await supabase.from('submissions').delete().eq('id', id)
+  const { error } = await supabase.rpc('admin_delete_submission', { p_id: id })
   if (error) throw new Error(`Could not delete the submission: ${error.message}`)
+}
+
+interface LoginRow {
+  id: string
+  student_id: string
+  student_name: string
+  created_at: string
+}
+
+/** Admin: today's student logins, newest first. */
+export async function fetchTodayLogins(): Promise<ExamLogin[]> {
+  const { data, error } = await supabase
+    .from('exam_logins')
+    .select('id, student_id, student_name, created_at')
+    .order('created_at', { ascending: false })
+    .limit(200)
+  if (error) throw new Error(`Could not load logins: ${error.message}`)
+  const today = new Date().toDateString()
+  return ((data ?? []) as LoginRow[])
+    .filter((row) => new Date(row.created_at).toDateString() === today)
+    .map((row) => ({
+      id: row.id,
+      studentId: row.student_id,
+      studentName: row.student_name,
+      loggedInAt: row.created_at,
+    }))
+}
+
+/** Admin: removes a login record so the student can log in again today. */
+export async function deleteLogin(id: string): Promise<void> {
+  const { error } = await supabase.from('exam_logins').delete().eq('id', id)
+  if (error) throw new Error(`Could not remove the login: ${error.message}`)
 }
 
 // ---------- Auth ----------
