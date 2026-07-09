@@ -1,6 +1,24 @@
-import { NavLink, Outlet } from 'react-router-dom'
+import { useEffect, useRef } from 'react'
+import { NavLink, Outlet, useLocation } from 'react-router-dom'
+import { signOut } from '../lib/api'
+
+/** Ends the admin session as soon as the admin navigates away from /admin. */
+function useAutoSignOutOnLeavingAdmin() {
+  const location = useLocation()
+  const prevPath = useRef(location.pathname)
+
+  useEffect(() => {
+    const prev = prevPath.current
+    prevPath.current = location.pathname
+    if (prev.startsWith('/admin') && !location.pathname.startsWith('/admin')) {
+      signOut()
+    }
+  }, [location.pathname])
+}
 
 export default function Layout() {
+  useAutoSignOutOnLeavingAdmin()
+
   return (
     <div className="app">
       <div className="aurora" aria-hidden="true">
