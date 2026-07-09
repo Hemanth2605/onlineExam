@@ -16,12 +16,17 @@ create table if not exists public.questions (
 
 create table if not exists public.submissions (
   id uuid primary key default gen_random_uuid(),
+  student_id text not null,
   student_name text not null,
   answers jsonb not null,      -- { "<question_id>": <selected option index>, ... }
   score int not null,
   total int not null,
   created_at timestamptz not null default now()
 );
+
+-- One attempt per student per day (day boundary in Asia/Kolkata)
+create unique index if not exists one_attempt_per_day
+  on public.submissions (student_id, ((created_at at time zone 'Asia/Kolkata')::date));
 
 -- Single-row config table (id is always 1)
 create table if not exists public.exam_settings (
@@ -51,6 +56,12 @@ create policy "Admin full access to questions"
 -- Only authenticated users (the admin) can read submissions.
 create policy "Admin can read submissions"
   on public.submissions for select
+  to authenticated
+  using (true);
+
+-- Admin can delete a submission (that's how a same-day retake is allowed).
+create policy "Admin can delete submissions"
+  on public.submissions for delete
   to authenticated
   using (true);
 
@@ -87,6 +98,7 @@ grant select on public.exam_questions to anon, authenticated;
 -- ============================================================
 
 create or replace function public.submit_exam(
+  p_student_id text,
   p_student_name text,
   p_answers jsonb
 )
@@ -100,21 +112,47 @@ declare
   v_score int;
   v_total int;
 begin
+  if exists (
+    select 1 from public.submissions s
+    where s.student_id = p_student_id
+      and (s.created_at at time zone 'Asia/Kolkata')::date
+        = (now() at time zone 'Asia/Kolkata')::date
+  ) then
+    raise exception 'This student ID has already taken the exam today. You can take it again tomorrow.';
+  end if;
+
   select
     count(*) filter (where (p_answers ->> q.id::text)::int = q.correct_index),
     count(*)
   into v_score, v_total
   from public.questions q;
 
-  insert into public.submissions (student_name, answers, score, total)
-  values (p_student_name, p_answers, v_score, v_total)
+  insert into public.submissions (student_id, student_name, answers, score, total)
+  values (p_student_id, p_student_name, p_answers, v_score, v_total)
   returning submissions.id into v_id;
 
   return query select v_id, v_score, v_total;
 end;
 $$;
 
-grant execute on function public.submit_exam(text, jsonb) to anon, authenticated;
+grant execute on function public.submit_exam(text, text, jsonb) to anon, authenticated;
+
+-- Lets the app check eligibility BEFORE the student starts the exam
+create or replace function public.can_take_exam(p_student_id text)
+returns boolean
+language sql
+security definer
+set search_path = public
+as $$
+  select not exists (
+    select 1 from public.submissions s
+    where s.student_id = p_student_id
+      and (s.created_at at time zone 'Asia/Kolkata')::date
+        = (now() at time zone 'Asia/Kolkata')::date
+  );
+$$;
+
+grant execute on function public.can_take_exam(text) to anon, authenticated;
 
 -- ============================================================
 -- Sample data (optional)

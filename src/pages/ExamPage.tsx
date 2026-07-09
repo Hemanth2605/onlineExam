@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import {
+  canTakeExamToday,
   fetchExamQuestions,
   getAttempt,
   getSettings,
-  getSubmission,
+  getTodaysSubmission,
   loadDraftAnswers,
   saveDraftAnswers,
   startAttempt,
@@ -26,9 +27,11 @@ export default function ExamPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  const [submission] = useState(getSubmission())
+  const [submission] = useState(getTodaysSubmission())
   const [attempt, setAttempt] = useState(getAttempt())
+  const [studentId, setStudentId] = useState('')
   const [studentName, setStudentName] = useState('')
+  const [starting, setStarting] = useState(false)
   const [answers, setAnswers] = useState<AnswerMap>(loadDraftAnswers)
   const [remaining, setRemaining] = useState<number | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -80,7 +83,11 @@ export default function ExamPage() {
       setSubmitting(true)
 
       try {
-        const result = await submitExam(activeAttempt.studentName, answersRef.current)
+        const result = await submitExam(
+          activeAttempt.studentId,
+          activeAttempt.studentName,
+          answersRef.current,
+        )
         navigate('/result', {
           state: { ...result, studentName: activeAttempt.studentName, timedOut },
           replace: true,
@@ -112,13 +119,26 @@ export default function ExamPage() {
     return () => clearInterval(id)
   }, [attempt, durationSeconds, submission, finish])
 
-  const handleStart = () => {
-    if (!studentName.trim()) {
-      setError('Please enter your name to start the exam.')
+  const handleStart = async () => {
+    const id = studentId.trim()
+    const name = studentName.trim()
+    if (!id || !name) {
+      setError('Please enter your student ID and name to start the exam.')
       return
     }
+    setStarting(true)
     setError(null)
-    setAttempt(startAttempt(studentName.trim()))
+    try {
+      if (!(await canTakeExamToday(id))) {
+        setError('This student ID has already taken the exam today. You can take it again tomorrow.')
+        return
+      }
+      setAttempt(startAttempt(id, name))
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setStarting(false)
+    }
   }
 
   const selectAnswer = (questionId: string, optionIndex: number) => {
@@ -149,13 +169,13 @@ export default function ExamPage() {
             You're all <span className="text-gradient">done</span>
           </h1>
           <p className="subtitle">
-            This exam has already been submitted — the question paper is locked and cannot be
-            reopened.
+            Today's exam has been submitted from this device — the question paper is locked. You
+            can take the exam again tomorrow.
           </p>
         </section>
         <div className="card empty-state">
           <p>
-            <strong>{submission.studentName}</strong> scored{' '}
+            <strong>{submission.studentName}</strong> ({submission.studentId}) scored{' '}
             <strong>
               {submission.score} / {submission.total}
             </strong>
@@ -180,17 +200,26 @@ export default function ExamPage() {
           <p className="subtitle">
             The paper has {sections.length} sections — {sections.join(', ')}. The timer starts as
             soon as you begin; when it runs out, your answers are submitted automatically. One
-            attempt only.
+            attempt per day.
           </p>
           <div className="info-chips">
             <span className="chip">{sections.length} sections</span>
             <span className="chip">{questions.length} questions</span>
             <span className="chip">{durationMinutes} minutes</span>
-            <span className="chip">1 attempt</span>
+            <span className="chip">1 attempt per day</span>
           </div>
         </section>
 
         <div className="card form login-card">
+          <label className="field">
+            <span className="field-label">Student ID</span>
+            <input
+              type="text"
+              value={studentId}
+              onChange={(e) => setStudentId(e.target.value)}
+              placeholder="e.g. STU-1024"
+            />
+          </label>
           <label className="field">
             <span className="field-label">Your name</span>
             <input
@@ -201,8 +230,12 @@ export default function ExamPage() {
             />
           </label>
           {error && <p className="error">{error}</p>}
-          <button className="btn btn-primary" onClick={handleStart} disabled={questions.length === 0}>
-            Start Exam →
+          <button
+            className="btn btn-primary"
+            onClick={handleStart}
+            disabled={questions.length === 0 || starting}
+          >
+            {starting ? 'Checking…' : 'Start Exam →'}
           </button>
           {questions.length === 0 && (
             <p className="hint">No questions available yet. Ask your admin to add some.</p>

@@ -27,13 +27,15 @@ export interface ExamSettings {
 
 /** An exam in progress (started but not yet submitted). */
 export interface ExamAttempt {
+  studentId: string
   studentName: string
   startedAt: number // epoch ms
 }
 
-/** A finished exam. Its existence locks the question paper. */
+/** A finished exam. Its existence locks the question paper for the day. */
 export interface StoredSubmission extends SubmissionResult {
   id: string
+  studentId: string
   studentName: string
   submittedAt: string
 }

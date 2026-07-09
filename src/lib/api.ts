@@ -53,18 +53,28 @@ export async function saveSettings(settings: ExamSettings): Promise<void> {
 // ---------- Attempt lifecycle (device-local) ----------
 
 export function getAttempt(): ExamAttempt | null {
-  return readJson<ExamAttempt>(ATTEMPT_KEY)
+  const attempt = readJson<ExamAttempt>(ATTEMPT_KEY)
+  // Ignore attempts stored before student IDs existed
+  return attempt && attempt.studentId ? attempt : null
 }
 
-export function startAttempt(studentName: string): ExamAttempt {
-  const attempt: ExamAttempt = { studentName, startedAt: Date.now() }
+export function startAttempt(studentId: string, studentName: string): ExamAttempt {
+  const attempt: ExamAttempt = { studentId, studentName, startedAt: Date.now() }
   localStorage.setItem(ATTEMPT_KEY, JSON.stringify(attempt))
   return attempt
 }
 
-/** The finished exam on this device, if any — its existence locks the paper. */
+/** The last finished exam on this device, if any. */
 export function getSubmission(): StoredSubmission | null {
   return readJson<StoredSubmission>(SUBMISSION_KEY)
+}
+
+/** The finished exam from today, if any — it locks the paper until tomorrow. */
+export function getTodaysSubmission(): StoredSubmission | null {
+  const submission = getSubmission()
+  if (!submission) return null
+  const today = new Date().toDateString()
+  return new Date(submission.submittedAt).toDateString() === today ? submission : null
 }
 
 /** Admin action: unlocks this device so the exam can be taken again. */
@@ -96,16 +106,25 @@ export async function fetchExamQuestions(): Promise<ExamQuestion[]> {
   return data ?? []
 }
 
+/** True if this student ID has not submitted yet today. */
+export async function canTakeExamToday(studentId: string): Promise<boolean> {
+  const { data, error } = await supabase.rpc('can_take_exam', { p_student_id: studentId })
+  if (error) throw new Error(`Could not verify the student ID: ${error.message}`)
+  return data === true
+}
+
 /** Grades on the server via the submit_exam RPC and locks this device. */
 export async function submitExam(
+  studentId: string,
   studentName: string,
   answers: AnswerMap,
 ): Promise<SubmissionResult> {
   const { data, error } = await supabase.rpc('submit_exam', {
+    p_student_id: studentId,
     p_student_name: studentName,
     p_answers: answers,
   })
-  if (error) throw new Error(`Could not submit the exam: ${error.message}`)
+  if (error) throw new Error(error.message)
 
   const row = Array.isArray(data) ? data[0] : data
   const result: SubmissionResult = { score: row.score, total: row.total }
@@ -113,6 +132,7 @@ export async function submitExam(
   const submission: StoredSubmission = {
     ...result,
     id: row.id,
+    studentId,
     studentName,
     submittedAt: new Date().toISOString(),
   }
@@ -156,6 +176,7 @@ export async function deleteQuestion(id: string): Promise<void> {
 
 interface SubmissionRow {
   id: string
+  student_id: string
   student_name: string
   score: number
   total: number
@@ -165,16 +186,23 @@ interface SubmissionRow {
 export async function fetchSubmissions(): Promise<StoredSubmission[]> {
   const { data, error } = await supabase
     .from('submissions')
-    .select('id, student_name, score, total, created_at')
+    .select('id, student_id, student_name, score, total, created_at')
     .order('created_at', { ascending: false })
   if (error) throw new Error(`Could not load submissions: ${error.message}`)
   return ((data ?? []) as SubmissionRow[]).map((row) => ({
     id: row.id,
+    studentId: row.student_id,
     studentName: row.student_name,
     score: row.score,
     total: row.total,
     submittedAt: row.created_at,
   }))
+}
+
+/** Admin: deleting a submission unblocks that student for the day. */
+export async function deleteSubmission(id: string): Promise<void> {
+  const { error } = await supabase.from('submissions').delete().eq('id', id)
+  if (error) throw new Error(`Could not delete the submission: ${error.message}`)
 }
 
 // ---------- Auth ----------

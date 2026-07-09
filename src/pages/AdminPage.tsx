@@ -5,6 +5,7 @@ import {
   addAdmin,
   addQuestion,
   deleteQuestion,
+  deleteSubmission,
   fetchQuestions,
   fetchSubmissions,
   getSettings,
@@ -505,12 +506,29 @@ function AdminsTab() {
 function SubmissionsTab() {
   const [submissions, setSubmissions] = useState<StoredSubmission[]>([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [pendingDelete, setPendingDelete] = useState<StoredSubmission | null>(null)
 
-  useEffect(() => {
+  const load = () => {
     fetchSubmissions()
       .then(setSubmissions)
+      .catch((e: Error) => setError(e.message))
       .finally(() => setLoading(false))
-  }, [])
+  }
+
+  useEffect(load, [])
+
+  const handleDelete = async () => {
+    if (!pendingDelete) return
+    try {
+      await deleteSubmission(pendingDelete.id)
+      load()
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setPendingDelete(null)
+    }
+  }
 
   if (loading) {
     return (
@@ -530,6 +548,7 @@ function SubmissionsTab() {
       <h2 className="card-title">
         Submissions <span className="count-badge">{submissions.length}</span>
       </h2>
+      {error && <p className="error">{error}</p>}
       <div className="table-wrap">
         <table className="table">
           <thead>
@@ -538,6 +557,7 @@ function SubmissionsTab() {
               <th>Student name</th>
               <th>Marks</th>
               <th>Submitted on</th>
+              <th></th>
             </tr>
           </thead>
           <tbody>
@@ -545,7 +565,7 @@ function SubmissionsTab() {
               const pct = s.total > 0 ? Math.round((s.score / s.total) * 100) : 0
               return (
                 <tr key={s.id}>
-                  <td className="mono">{s.id}</td>
+                  <td className="mono">{s.studentId}</td>
                   <td>{s.studentName}</td>
                   <td>
                     <strong>
@@ -561,12 +581,32 @@ function SubmissionsTab() {
                       timeStyle: 'short',
                     })}
                   </td>
+                  <td>
+                    <button className="btn btn-danger" onClick={() => setPendingDelete(s)}>
+                      Delete
+                    </button>
+                  </td>
                 </tr>
               )
             })}
           </tbody>
         </table>
       </div>
+
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title="Delete this submission?"
+        message={
+          <p>
+            The submission by <strong>{pendingDelete?.studentName}</strong> (
+            {pendingDelete?.studentId}) will be permanently removed — this also allows them to
+            take the exam again today. This cannot be undone.
+          </p>
+        }
+        confirmLabel="Delete"
+        onConfirm={handleDelete}
+        onCancel={() => setPendingDelete(null)}
+      />
     </div>
   )
 }
