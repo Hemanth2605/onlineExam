@@ -26,7 +26,7 @@ export default function Layout() {
         <Outlet />
       </main>
 
-      <footer className="footer">React · Vite · TypeScript — local mode</footer>
+      <footer className="footer">React · Vite · TypeScript · Supabase</footer>
     </div>
   )
 }

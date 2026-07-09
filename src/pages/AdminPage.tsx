@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import type { Session } from '@supabase/supabase-js'
 import ConfirmDialog from '../components/ConfirmDialog'
 import {
   addQuestion,
@@ -7,30 +8,42 @@ import {
   fetchSubmissions,
   getSettings,
   getSubmission,
-  isAdminSignedIn,
   resetExamState,
   saveSettings,
   signIn,
   signOut,
 } from '../lib/api'
+import { supabase } from '../lib/supabase'
 import type { Question, StoredSubmission } from '../types'
 
 export default function AdminPage() {
-  const [signedIn, setSignedIn] = useState(isAdminSignedIn())
+  const [session, setSession] = useState<Session | null>(null)
+  const [checkingSession, setCheckingSession] = useState(true)
 
-  return signedIn ? (
-    <QuestionManager
-      onSignOut={() => {
-        signOut()
-        setSignedIn(false)
-      }}
-    />
-  ) : (
-    <LoginForm onSignedIn={() => setSignedIn(true)} />
-  )
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session)
+      setCheckingSession(false)
+    })
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, newSession) => {
+      setSession(newSession)
+    })
+    return () => sub.subscription.unsubscribe()
+  }, [])
+
+  if (checkingSession) {
+    return (
+      <div className="status">
+        <span className="spinner" aria-hidden="true" />
+        Checking session…
+      </div>
+    )
+  }
+
+  return session ? <QuestionManager onSignOut={() => signOut()} /> : <LoginForm />
 }
 
-function LoginForm({ onSignedIn }: { onSignedIn: () => void }) {
+function LoginForm() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -42,9 +55,9 @@ function LoginForm({ onSignedIn }: { onSignedIn: () => void }) {
     setError(null)
     try {
       await signIn(email, password)
-      onSignedIn()
     } catch (err) {
       setError((err as Error).message)
+    } finally {
       setLoading(false)
     }
   }
@@ -56,7 +69,9 @@ function LoginForm({ onSignedIn }: { onSignedIn: () => void }) {
         <h1>
           Admin <span className="text-gradient">console</span>
         </h1>
-        <p className="subtitle">Local mode — any email and password will sign you in.</p>
+        <p className="subtitle">
+          Sign in with the admin account created in Supabase (Authentication → Users).
+        </p>
       </section>
 
       <form onSubmit={handleLogin} className="card form login-card">
@@ -90,17 +105,31 @@ function LoginForm({ onSignedIn }: { onSignedIn: () => void }) {
 }
 
 function ExamSettingsCard() {
-  const [duration, setDuration] = useState(getSettings().durationMinutes)
+  const [duration, setDuration] = useState(60)
   const [message, setMessage] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
   const [confirmingReset, setConfirmingReset] = useState(false)
   const submission = getSubmission()
 
-  const handleSave = (e: React.FormEvent) => {
+  useEffect(() => {
+    getSettings()
+      .then((settings) => setDuration(settings.durationMinutes))
+      .catch((e: Error) => setMessage(e.message))
+  }, [])
+
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
     const minutes = Math.max(1, Math.min(600, Math.round(duration)))
-    saveSettings({ durationMinutes: minutes })
-    setDuration(minutes)
-    setMessage(`Saved — exam duration is now ${minutes} minutes.`)
+    setSaving(true)
+    try {
+      await saveSettings({ durationMinutes: minutes })
+      setDuration(minutes)
+      setMessage(`Saved — exam duration is now ${minutes} minutes.`)
+    } catch (err) {
+      setMessage((err as Error).message)
+    } finally {
+      setSaving(false)
+    }
   }
 
   const handleReset = () => {
@@ -124,8 +153,8 @@ function ExamSettingsCard() {
             required
           />
         </label>
-        <button type="submit" className="btn btn-ghost">
-          Save
+        <button type="submit" className="btn btn-ghost" disabled={saving}>
+          {saving ? 'Saving…' : 'Save'}
         </button>
         <button type="button" className="btn btn-danger" onClick={() => setConfirmingReset(true)}>
           Reset exam attempt

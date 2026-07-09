@@ -33,8 +33,9 @@ export default function ExamPage() {
   const [remaining, setRemaining] = useState<number | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [sectionIndex, setSectionIndex] = useState(0)
+  const [durationMinutes, setDurationMinutes] = useState(60)
 
-  const durationSeconds = getSettings().durationMinutes * 60
+  const durationSeconds = durationMinutes * 60
   const finishingRef = useRef(false)
   const answersRef = useRef(answers)
   answersRef.current = answers
@@ -56,8 +57,11 @@ export default function ExamPage() {
   const isLastSection = sectionIndex === sections.length - 1
 
   useEffect(() => {
-    fetchExamQuestions()
-      .then(setQuestions)
+    Promise.all([fetchExamQuestions(), getSettings()])
+      .then(([loadedQuestions, settings]) => {
+        setQuestions(loadedQuestions)
+        setDurationMinutes(settings.durationMinutes)
+      })
       .catch((e: Error) => setError(e.message))
       .finally(() => setLoading(false))
   }, [])
@@ -181,7 +185,7 @@ export default function ExamPage() {
           <div className="info-chips">
             <span className="chip">{sections.length} sections</span>
             <span className="chip">{questions.length} questions</span>
-            <span className="chip">{getSettings().durationMinutes} minutes</span>
+            <span className="chip">{durationMinutes} minutes</span>
             <span className="chip">1 attempt</span>
           </div>
         </section>

@@ -1,11 +1,11 @@
-// Local mock data layer. Mirrors the calls the app will later make to
-// Supabase (see supabase.ts and supabase/schema.sql), so switching the
-// backend only means changing the bodies of these functions.
+// Supabase-backed data layer.
 //
-// Questions are kept in localStorage (seeded from src/data/questions.ts)
-// so admin changes survive a page reload.
+// Server data (questions, submissions, settings, auth) lives in Supabase —
+// see supabase/schema.sql. Device-specific exam state (the one-attempt lock,
+// the in-progress attempt, draft answers) stays in localStorage because it is
+// inherently per-browser.
 
-import { seedQuestions } from '../data/questions'
+import { supabase } from './supabase'
 import type {
   AnswerMap,
   ExamAttempt,
@@ -16,17 +16,9 @@ import type {
   SubmissionResult,
 } from '../types'
 
-const QUESTIONS_KEY = 'online-exam.questions.v2'
-const LEGACY_QUESTIONS_KEY = 'online-exam.questions'
-const OLD_SEED_IDS = new Set(['q1', 'q2', 'q3', 'q4', 'q5'])
-const ADMIN_KEY = 'online-exam.admin'
-const SETTINGS_KEY = 'online-exam.settings'
 const ATTEMPT_KEY = 'online-exam.attempt'
 const SUBMISSION_KEY = 'online-exam.submission'
-const SUBMISSIONS_KEY = 'online-exam.submissions'
 const DRAFT_KEY = 'online-exam.draft-answers'
-
-const DEFAULT_SETTINGS: ExamSettings = { durationMinutes: 60 }
 
 function readJson<T>(key: string): T | null {
   const raw = localStorage.getItem(key)
@@ -38,41 +30,27 @@ function readJson<T>(key: string): T | null {
   }
 }
 
-function loadQuestions(): Question[] {
-  const questions = readJson<Question[]>(QUESTIONS_KEY)
-  if (questions) return questions
-
-  // First run on v2: reseed with sectioned questions, but carry over any
-  // admin-added questions from the pre-section storage format.
-  const legacy = readJson<Question[]>(LEGACY_QUESTIONS_KEY) ?? []
-  const custom = legacy
-    .filter((q) => !OLD_SEED_IDS.has(q.id))
-    .map((q) => ({ ...q, section: q.section ?? 'General' }))
-  const seeded = [...seedQuestions, ...custom]
-  localStorage.setItem(QUESTIONS_KEY, JSON.stringify(seeded))
-  localStorage.removeItem(LEGACY_QUESTIONS_KEY)
-  return seeded
-}
-
-function saveQuestions(questions: Question[]) {
-  localStorage.setItem(QUESTIONS_KEY, JSON.stringify(questions))
-}
-
 // ---------- Settings ----------
 
-export function getSettings(): ExamSettings {
-  const settings = readJson<ExamSettings>(SETTINGS_KEY)
-  if (settings && Number.isFinite(settings.durationMinutes) && settings.durationMinutes > 0) {
-    return settings
-  }
-  return DEFAULT_SETTINGS
+export async function getSettings(): Promise<ExamSettings> {
+  const { data, error } = await supabase
+    .from('exam_settings')
+    .select('duration_minutes')
+    .eq('id', 1)
+    .single()
+  if (error) throw new Error(`Could not load exam settings: ${error.message}`)
+  return { durationMinutes: data.duration_minutes }
 }
 
-export function saveSettings(settings: ExamSettings): void {
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings))
+export async function saveSettings(settings: ExamSettings): Promise<void> {
+  const { error } = await supabase
+    .from('exam_settings')
+    .update({ duration_minutes: settings.durationMinutes })
+    .eq('id', 1)
+  if (error) throw new Error(error.message)
 }
 
-// ---------- Attempt lifecycle ----------
+// ---------- Attempt lifecycle (device-local) ----------
 
 export function getAttempt(): ExamAttempt | null {
   return readJson<ExamAttempt>(ATTEMPT_KEY)
@@ -84,12 +62,12 @@ export function startAttempt(studentName: string): ExamAttempt {
   return attempt
 }
 
-/** The finished exam, if any — its existence means the paper is locked. */
+/** The finished exam on this device, if any — its existence locks the paper. */
 export function getSubmission(): StoredSubmission | null {
   return readJson<StoredSubmission>(SUBMISSION_KEY)
 }
 
-/** Admin action: clears the attempt/submission so the exam can be taken again. */
+/** Admin action: unlocks this device so the exam can be taken again. */
 export function resetExamState(): void {
   localStorage.removeItem(ATTEMPT_KEY)
   localStorage.removeItem(SUBMISSION_KEY)
@@ -108,54 +86,52 @@ export function saveDraftAnswers(answers: AnswerMap): void {
 
 // ---------- Student ----------
 
-/** Questions without the correct answer (matches the exam_questions view). */
+/** Questions without the correct answer (via the exam_questions view). */
 export async function fetchExamQuestions(): Promise<ExamQuestion[]> {
-  return loadQuestions().map(({ id, section, question, options }) => ({
-    id,
-    section,
-    question,
-    options,
-  }))
+  const { data, error } = await supabase
+    .from('exam_questions')
+    .select('id, section, question, options')
+    .order('created_at', { ascending: true })
+  if (error) throw new Error(`Could not load questions: ${error.message}`)
+  return data ?? []
 }
 
-/** Grades the answers (matches the submit_exam RPC) and locks the exam. */
+/** Grades on the server via the submit_exam RPC and locks this device. */
 export async function submitExam(
   studentName: string,
   answers: AnswerMap,
 ): Promise<SubmissionResult> {
-  const questions = loadQuestions()
-  const score = questions.filter((q) => answers[q.id] === q.correct_index).length
-  const result: SubmissionResult = { score, total: questions.length }
+  const { data, error } = await supabase.rpc('submit_exam', {
+    p_student_name: studentName,
+    p_answers: answers,
+  })
+  if (error) throw new Error(`Could not submit the exam: ${error.message}`)
+
+  const row = Array.isArray(data) ? data[0] : data
+  const result: SubmissionResult = { score: row.score, total: row.total }
 
   const submission: StoredSubmission = {
     ...result,
-    id: `NE-${crypto.randomUUID().replace(/-/g, '').slice(0, 6).toUpperCase()}`,
+    id: row.id,
     studentName,
     submittedAt: new Date().toISOString(),
   }
-
-  // Lock this device's exam and append to the permanent submissions record
   localStorage.setItem(SUBMISSION_KEY, JSON.stringify(submission))
-  const history = readJson<StoredSubmission[]>(SUBMISSIONS_KEY) ?? []
-  history.push(submission)
-  localStorage.setItem(SUBMISSIONS_KEY, JSON.stringify(history))
-
   localStorage.removeItem(ATTEMPT_KEY)
   localStorage.removeItem(DRAFT_KEY)
 
   return result
 }
 
-/** All submitted papers, newest first (matches a future `submissions` table query). */
-export async function fetchSubmissions(): Promise<StoredSubmission[]> {
-  const history = readJson<StoredSubmission[]>(SUBMISSIONS_KEY) ?? []
-  return [...history].sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))
-}
-
 // ---------- Admin ----------
 
 export async function fetchQuestions(): Promise<Question[]> {
-  return [...loadQuestions()].sort((a, b) => a.created_at.localeCompare(b.created_at))
+  const { data, error } = await supabase
+    .from('questions')
+    .select('*')
+    .order('created_at', { ascending: true })
+  if (error) throw new Error(`Could not load questions: ${error.message}`)
+  return data ?? []
 }
 
 export async function addQuestion(
@@ -164,34 +140,50 @@ export async function addQuestion(
   options: string[],
   correctIndex: number,
 ): Promise<void> {
-  const questions = loadQuestions()
-  questions.push({
-    id: crypto.randomUUID(),
+  const { error } = await supabase.from('questions').insert({
     section,
     question,
     options,
     correct_index: correctIndex,
-    created_at: new Date().toISOString(),
   })
-  saveQuestions(questions)
+  if (error) throw new Error(`Could not add the question: ${error.message}`)
 }
 
 export async function deleteQuestion(id: string): Promise<void> {
-  saveQuestions(loadQuestions().filter((q) => q.id !== id))
+  const { error } = await supabase.from('questions').delete().eq('id', id)
+  if (error) throw new Error(`Could not delete the question: ${error.message}`)
 }
 
-// ---------- Auth (mocked — any email/password signs in) ----------
-
-export function isAdminSignedIn(): boolean {
-  return sessionStorage.getItem(ADMIN_KEY) === 'true'
+interface SubmissionRow {
+  id: string
+  student_name: string
+  score: number
+  total: number
+  created_at: string
 }
+
+export async function fetchSubmissions(): Promise<StoredSubmission[]> {
+  const { data, error } = await supabase
+    .from('submissions')
+    .select('id, student_name, score, total, created_at')
+    .order('created_at', { ascending: false })
+  if (error) throw new Error(`Could not load submissions: ${error.message}`)
+  return ((data ?? []) as SubmissionRow[]).map((row) => ({
+    id: row.id,
+    studentName: row.student_name,
+    score: row.score,
+    total: row.total,
+    submittedAt: row.created_at,
+  }))
+}
+
+// ---------- Auth ----------
 
 export async function signIn(email: string, password: string): Promise<void> {
-  void email
-  void password
-  sessionStorage.setItem(ADMIN_KEY, 'true')
+  const { error } = await supabase.auth.signInWithPassword({ email, password })
+  if (error) throw new Error(error.message)
 }
 
-export function signOut(): void {
-  sessionStorage.removeItem(ADMIN_KEY)
+export async function signOut(): Promise<void> {
+  await supabase.auth.signOut()
 }
