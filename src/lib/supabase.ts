@@ -10,3 +10,18 @@ if (!supabaseUrl || !supabaseAnonKey) {
 }
 
 export const supabase = createClient(supabaseUrl, supabaseAnonKey)
+
+/**
+ * Secondary client used only for creating new admin accounts.
+ * signUp() on the main client would replace the signed-in admin's
+ * session with the new user's; this one keeps no session at all.
+ */
+export function createSignUpClient() {
+  return createClient(supabaseUrl, supabaseAnonKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      storageKey: 'online-exam-signup',
+    },
+  })
+}

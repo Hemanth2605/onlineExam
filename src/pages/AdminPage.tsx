@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import ConfirmDialog from '../components/ConfirmDialog'
 import {
+  addAdmin,
   addQuestion,
   deleteQuestion,
   fetchQuestions,
@@ -201,7 +202,7 @@ function QuestionManager({ onSignOut }: { onSignOut: () => void }) {
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<Question | null>(null)
-  const [tab, setTab] = useState<'questions' | 'submissions'>('questions')
+  const [tab, setTab] = useState<'questions' | 'submissions' | 'admins'>('questions')
 
   const loadQuestions = () => {
     fetchQuestions()
@@ -297,9 +298,18 @@ function QuestionManager({ onSignOut }: { onSignOut: () => void }) {
         >
           Submissions
         </button>
+        <button
+          role="tab"
+          aria-selected={tab === 'admins'}
+          className={`tab${tab === 'admins' ? ' active' : ''}`}
+          onClick={() => setTab('admins')}
+        >
+          Admins
+        </button>
       </div>
 
       {tab === 'submissions' && <SubmissionsTab />}
+      {tab === 'admins' && <AdminsTab />}
 
       {tab === 'questions' && (
         <>
@@ -416,6 +426,79 @@ function QuestionManager({ onSignOut }: { onSignOut: () => void }) {
         </>
       )}
     </div>
+  )
+}
+
+function AdminsTab() {
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [message, setMessage] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [creating, setCreating] = useState(false)
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (password.length < 6) {
+      setError('Password must be at least 6 characters.')
+      return
+    }
+    setCreating(true)
+    setError(null)
+    setMessage(null)
+    try {
+      const status = await addAdmin(email.trim(), password)
+      setMessage(status)
+      setEmail('')
+      setPassword('')
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  return (
+    <>
+      <form onSubmit={handleCreate} className="card form">
+        <h2 className="card-title">Add admin</h2>
+        <div className="settings-row">
+          <label className="field">
+            <span className="field-label">Email</span>
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="new-admin@example.com"
+              required
+            />
+          </label>
+          <label className="field">
+            <span className="field-label">Password</span>
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="At least 6 characters"
+              required
+            />
+          </label>
+          <button type="submit" className="btn btn-primary" disabled={creating}>
+            {creating ? 'Creating…' : '+ Add Admin'}
+          </button>
+        </div>
+        {error && <p className="error">{error}</p>}
+        {message && <p className="success">{message}</p>}
+      </form>
+
+      <div className="card">
+        <h2 className="card-title">Managing admins</h2>
+        <p className="hint">
+          New admins get full access to this console. Share the password with them securely and
+          ask them to change it. The complete list of admin accounts — including removing one —
+          is managed in the Supabase dashboard under <strong>Authentication → Users</strong>.
+        </p>
+      </div>
+    </>
   )
 }
 

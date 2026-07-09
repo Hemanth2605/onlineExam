@@ -5,7 +5,7 @@
 // the in-progress attempt, draft answers) stays in localStorage because it is
 // inherently per-browser.
 
-import { supabase } from './supabase'
+import { createSignUpClient, supabase } from './supabase'
 import type {
   AnswerMap,
   ExamAttempt,
@@ -186,4 +186,25 @@ export async function signIn(email: string, password: string): Promise<void> {
 
 export async function signOut(): Promise<void> {
   await supabase.auth.signOut()
+}
+
+/**
+ * Creates another admin account. Returns a status message: depending on the
+ * project's email settings the new admin may need to confirm their email
+ * before they can sign in.
+ */
+export async function addAdmin(email: string, password: string): Promise<string> {
+  const client = createSignUpClient()
+  const { data, error } = await client.auth.signUp({ email, password })
+  if (error) throw new Error(error.message)
+
+  // With email confirmation enabled, Supabase returns a placeholder user with
+  // no identities when the email is already registered.
+  if (data.user && data.user.identities && data.user.identities.length === 0) {
+    throw new Error('An account with this email already exists.')
+  }
+
+  return data.session
+    ? `Admin account for ${email} created — they can sign in right away.`
+    : `Admin account for ${email} created — they must confirm their email before signing in.`
 }
