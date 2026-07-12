@@ -6,6 +6,7 @@ import type { SubmissionResult } from '../types'
 interface ResultState extends SubmissionResult {
   studentName: string
   timedOut?: boolean
+  tabSwitched?: boolean
 }
 
 function verdict(pct: number): string {
@@ -63,6 +64,12 @@ export default function ResultPage() {
         </h1>
         {state.timedOut && (
           <p className="subtitle">Time ran out — your answers were submitted automatically.</p>
+        )}
+        {state.tabSwitched && (
+          <p className="subtitle warn-text">
+            You left the exam tab after being warned — your exam was submitted automatically and
+            you were logged out.
+          </p>
         )}
       </section>
 

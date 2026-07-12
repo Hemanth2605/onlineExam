@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Link, useNavigate } from 'react-router-dom'
 import {
   fetchExamQuestions,
@@ -14,6 +15,11 @@ import {
 import type { AnswerMap, ExamQuestion } from '../types'
 
 const LOW_TIME_SECONDS = 5 * 60
+
+// How many times a student may leave the exam tab before the paper is auto-submitted.
+const TAB_SWITCH_LIMIT = 1
+
+type FinishReason = 'manual' | 'timeout' | 'tab-switch'
 
 function formatTime(totalSeconds: number): string {
   const m = Math.floor(totalSeconds / 60)
@@ -37,8 +43,10 @@ export default function ExamPage() {
   const [submitting, setSubmitting] = useState(false)
   const [sectionIndex, setSectionIndex] = useState(0)
   const [durationMinutes, setDurationMinutes] = useState(60)
+  const [tabWarning, setTabWarning] = useState(false)
 
   const durationSeconds = durationMinutes * 60
+  const tabSwitchesRef = useRef(0)
   const finishingRef = useRef(false)
   const answersRef = useRef(answers)
   answersRef.current = answers
@@ -75,7 +83,7 @@ export default function ExamPage() {
   }, [answers, attempt, submission])
 
   const finish = useCallback(
-    async (timedOut: boolean) => {
+    async (reason: FinishReason) => {
       if (finishingRef.current) return
       const activeAttempt = getAttempt()
       if (!activeAttempt) return
@@ -89,7 +97,12 @@ export default function ExamPage() {
           answersRef.current,
         )
         navigate('/result', {
-          state: { ...result, studentName: activeAttempt.studentName, timedOut },
+          state: {
+            ...result,
+            studentName: activeAttempt.studentName,
+            timedOut: reason === 'timeout',
+            tabSwitched: reason === 'tab-switch',
+          },
           replace: true,
         })
       } catch (e) {
@@ -113,11 +126,51 @@ export default function ExamPage() {
       setRemaining(left)
       if (left <= 0) {
         clearInterval(id)
-        finish(true)
+        finish('timeout')
       }
     }, 1000)
     return () => clearInterval(id)
   }, [attempt, durationSeconds, submission, finish])
+
+  // Proctoring — leaving the exam tab warns once, then auto-submits.
+  // `visibilitychange` catches tab switches and minimising; `blur` also catches
+  // alt-tabbing to another window while the browser stays on screen.
+  useEffect(() => {
+    if (!attempt || submission) return
+
+    // A single tab switch fires both events, so count one departure until they come back
+    let away = false
+
+    const handleLeave = () => {
+      if (away || finishingRef.current) return
+      away = true
+      tabSwitchesRef.current += 1
+      if (tabSwitchesRef.current > TAB_SWITCH_LIMIT) {
+        setTabWarning(false)
+        finish('tab-switch')
+      } else {
+        setTabWarning(true)
+      }
+    }
+
+    const handleReturn = () => {
+      if (document.visibilityState === 'visible') away = false
+    }
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') handleLeave()
+      else handleReturn()
+    }
+
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('blur', handleLeave)
+    window.addEventListener('focus', handleReturn)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('blur', handleLeave)
+      window.removeEventListener('focus', handleReturn)
+    }
+  }, [attempt, submission, finish])
 
   const handleStart = async () => {
     const id = studentId.trim()
@@ -208,6 +261,10 @@ export default function ExamPage() {
             The paper has {sections.length} sections — {sections.join(', ')}. The timer starts as
             soon as you begin; when it runs out, your answers are submitted automatically. One
             attempt per day.
+          </p>
+          <p className="subtitle warn-text">
+            Stay on this tab for the whole exam. Switching tabs or windows gets you one warning —
+            do it again and your exam is submitted automatically and you are logged out.
           </p>
           <div className="info-chips">
             <span className="chip">{sections.length} sections</span>
@@ -343,11 +400,44 @@ export default function ExamPage() {
             Next Section →
           </button>
         ) : (
-          <button className="btn btn-primary" onClick={() => finish(false)} disabled={submitting}>
+          <button className="btn btn-primary" onClick={() => finish('manual')} disabled={submitting}>
             {submitting ? 'Submitting…' : 'Submit Exam'}
           </button>
         )}
       </div>
+
+      {tabWarning &&
+        createPortal(
+          <div className="modal-overlay">
+            <div className="modal card" role="alertdialog" aria-modal="true">
+              <span className="modal-icon" aria-hidden="true">
+                !
+              </span>
+              <h2 className="modal-title">You left the exam tab</h2>
+              <div className="modal-message">
+                <p>
+                  Switching tabs or windows during the exam is not allowed. This is your{' '}
+                  <strong>only warning</strong>.
+                </p>
+                <p>
+                  Next time you move out of this tab, your exam will be submitted automatically
+                  with the answers you have so far, and you will be logged out.
+                </p>
+              </div>
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => setTabWarning(false)}
+                  autoFocus
+                >
+                  I understand — continue
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   )
 }

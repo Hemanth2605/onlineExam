@@ -195,10 +195,13 @@ function ExamSettingsCard() {
 }
 
 const EMPTY_OPTIONS = ['', '', '', '']
+const NEW_SECTION = '__new__'
 
 function QuestionManager({ onSignOut }: { onSignOut: () => void }) {
   const [questions, setQuestions] = useState<Question[]>([])
   const [section, setSection] = useState('Mathematics')
+  const [addingSection, setAddingSection] = useState(false)
+  const [newSection, setNewSection] = useState('')
   const [questionText, setQuestionText] = useState('')
   const [options, setOptions] = useState<string[]>(EMPTY_OPTIONS)
   const [correctIndex, setCorrectIndex] = useState(0)
@@ -222,7 +225,8 @@ function QuestionManager({ onSignOut }: { onSignOut: () => void }) {
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!section.trim()) {
+    const chosenSection = (addingSection ? newSection : section).trim()
+    if (!chosenSection) {
       setError('Please choose a section for the question.')
       return
     }
@@ -242,11 +246,15 @@ function QuestionManager({ onSignOut }: { onSignOut: () => void }) {
       // Recompute the correct index against the trimmed list (empty options removed)
       const correctText = options[correctIndex].trim()
       await addQuestion(
-        section.trim(),
+        chosenSection,
         questionText.trim(),
         trimmedOptions,
         trimmedOptions.indexOf(correctText),
       )
+      // A brand-new section now exists in the question list, so keep it selected in the dropdown
+      setSection(chosenSection)
+      setAddingSection(false)
+      setNewSection('')
       setQuestionText('')
       setOptions(EMPTY_OPTIONS)
       setCorrectIndex(0)
@@ -322,20 +330,38 @@ function QuestionManager({ onSignOut }: { onSignOut: () => void }) {
         <h2 className="card-title">New question</h2>
         <label className="field">
           <span className="field-label">Section</span>
-          <input
-            type="text"
-            list="section-options"
-            value={section}
-            onChange={(e) => setSection(e.target.value)}
-            placeholder="e.g. Mathematics — pick one or type a new section"
-            required
-          />
-          <datalist id="section-options">
+          <select
+            value={addingSection ? NEW_SECTION : section}
+            onChange={(e) => {
+              if (e.target.value === NEW_SECTION) {
+                setAddingSection(true)
+              } else {
+                setAddingSection(false)
+                setSection(e.target.value)
+              }
+            }}
+          >
             {sectionNames.map((name) => (
-              <option key={name} value={name} />
+              <option key={name} value={name}>
+                {name}
+              </option>
             ))}
-          </datalist>
+            <option value={NEW_SECTION}>+ Add a new section…</option>
+          </select>
         </label>
+        {addingSection && (
+          <label className="field">
+            <span className="field-label">New section name</span>
+            <input
+              type="text"
+              value={newSection}
+              onChange={(e) => setNewSection(e.target.value)}
+              placeholder="e.g. General Knowledge"
+              autoFocus
+              required
+            />
+          </label>
+        )}
         <label className="field">
           <span className="field-label">Question</span>
           <input
